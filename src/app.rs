@@ -114,6 +114,12 @@ struct VerifyState {
     sort: Option<Sort>,
     selected: Option<String>,
     error: Option<String>,
+    /// Bumped on every manifest-text change so a late load result can be ignored.
+    load_generation: u64,
+    /// A manifest read running on a worker thread, if any.
+    manifest_load: Option<Receiver<(u64, Result<LoadedManifest, String>)>>,
+    /// Set when Verify was pressed before the manifest finished loading.
+    pending_verify: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +139,8 @@ struct HashSnapshot {
 struct ActiveJob {
     kind: JobKind,
     cancel: Arc<AtomicBool>,
+    /// Set by the record worker once it starts the atomic save. Cancel is too late then.
+    commit_started: Arc<AtomicBool>,
     rx: Receiver<JobEvent>,
     started: Instant,
     hash_started: Option<Instant>,
@@ -221,6 +229,8 @@ pub struct SeqFolderApp {
     job: Option<ActiveJob>,
     confirm: Option<Confirm>,
     toast: Option<PendingToast>,
+    waker: Option<Waker>,
+    report_save: Option<Receiver<(PathBuf, Result<(), String>)>>,
 }
 
 impl Default for SeqFolderApp {
@@ -245,19 +255,30 @@ impl Default for SeqFolderApp {
                 sort: None,
                 selected: None,
                 error: None,
+                load_generation: 0,
+                manifest_load: None,
+                pending_verify: false,
             },
             job: None,
             confirm: None,
             toast: None,
+            waker: None,
+            report_save: None,
         }
     }
 }
 
 impl ActiveJob {
-    fn new(kind: JobKind, cancel: Arc<AtomicBool>, rx: Receiver<JobEvent>) -> ActiveJob {
+    fn new(
+        kind: JobKind,
+        cancel: Arc<AtomicBool>,
+        commit_started: Arc<AtomicBool>,
+        rx: Receiver<JobEvent>,
+    ) -> ActiveJob {
         ActiveJob {
             kind,
             cancel,
+            commit_started,
             rx,
             started: Instant::now(),
             hash_started: None,
@@ -274,9 +295,12 @@ impl ActiveJob {
 
 impl App for SeqFolderApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.waker = Some(ui.waker());
         // A waker normally runs `update` first; draining here too keeps state current if a
         // frame is drawn for any other reason.
         self.drain_job();
+        self.drain_manifest_load();
+        self.drain_report_save();
 
         let dropped = ui.dropped_files().to_vec();
         if !dropped.is_empty() {
@@ -305,6 +329,8 @@ impl App for SeqFolderApp {
 
     fn update(&mut self, app: &mut AppControl<'_>) {
         self.drain_job();
+        self.drain_manifest_load();
+        self.drain_report_save();
         if app.windows().is_empty() {
             app.quit();
         }
@@ -372,18 +398,21 @@ impl SeqFolderApp {
                 }
                 JobEvent::Verified { report } => {
                     self.job = None;
-                    let first_problem = report
-                        .rows
-                        .iter()
-                        .find(|row| row.status.is_problem())
-                        .map(|row| row.path.clone());
-                    self.verify.result = Some(Rc::new(report));
+                    let report = Rc::new(report);
+                    self.verify.result = Some(report.clone());
                     self.verify.error = None;
                     self.verify.filter = Filter::All;
                     self.verify.search.clear();
                     self.verify.sort = None;
-                    self.verify.selected = first_problem;
+                    self.verify.selected = None;
                     self.rebuild_view();
+                    // The default view is problems first, then path: the first row of that
+                    // view is the first problem, or the first file when everything is OK.
+                    self.verify.selected = self
+                        .verify
+                        .view
+                        .first()
+                        .map(|&index| report.rows[index].path.clone());
                 }
                 JobEvent::Failed(error) => {
                     let kind = self.job.as_ref().map(|job| job.kind);
@@ -461,10 +490,8 @@ impl SeqFolderApp {
                     }
                 }
                 FileDialogOutcome::Unavailable => {
-                    self.record.error = Some(
-                        "The system save dialog is not available here. Type or paste a manifest path into the field instead."
-                            .to_owned(),
-                    );
+                    self.record.error =
+                        Some("The system save dialog is not available here. Try again.".to_owned());
                 }
                 _ => {}
             }
@@ -492,7 +519,11 @@ impl SeqFolderApp {
                 FileDialogOutcome::Chosen(paths) => {
                     if let Some(path) = paths.first() {
                         self.verify.manifest_text = path.display().to_string();
-                        self.load_verify_manifest_from_text();
+                        self.verify.loaded = None;
+                        self.verify.error = None;
+                        self.verify.pending_verify = false;
+                        self.reset_verify_result();
+                        self.schedule_manifest_load();
                     }
                 }
                 FileDialogOutcome::Unavailable => {
@@ -512,10 +543,8 @@ impl SeqFolderApp {
                     }
                 }
                 FileDialogOutcome::Unavailable => {
-                    self.verify.error = Some(
-                        "The system save dialog is not available here. Try again or save the report from the terminal."
-                            .to_owned(),
-                    );
+                    self.verify.error =
+                        Some("The system save dialog is not available here. Try again.".to_owned());
                 }
                 _ => {}
             }
@@ -549,7 +578,16 @@ impl SeqFolderApp {
                         self.verify.error = None;
                     } else if path.is_file() {
                         self.verify.manifest_text = path.display().to_string();
-                        self.load_verify_manifest_from_text();
+                        self.verify.loaded = None;
+                        self.verify.error = None;
+                        self.verify.pending_verify = false;
+                        self.reset_verify_result();
+                        self.schedule_manifest_load();
+                    } else {
+                        self.verify.error = Some(format!(
+                            "Drop a folder or a manifest file here, not: {}",
+                            path.display()
+                        ));
                     }
                 }
             }
@@ -574,6 +612,8 @@ impl SeqFolderApp {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
+        let commit_started = Arc::new(AtomicBool::new(false));
+        let worker_commit = Arc::clone(&commit_started);
         let worker_waker = waker.clone();
         let worker_root = root.clone();
         let worker_save = save_path.clone();
@@ -597,6 +637,7 @@ impl SeqFolderApp {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return Err(CoreError::Cancelled);
                     }
+                    worker_commit.store(true, Ordering::SeqCst);
                     save_manifest(&worker_save, &manifest, overwrite).map(|()| manifest)
                 })
             };
@@ -611,12 +652,12 @@ impl SeqFolderApp {
             let _ = tx.send(event);
             worker_waker.wake();
         });
-        self.job = Some(ActiveJob::new(JobKind::Record, cancel, rx));
+        self.job = Some(ActiveJob::new(JobKind::Record, cancel, commit_started, rx));
         self.record.saved = None;
         self.record.error = None;
     }
 
-    fn begin_verify(&mut self, ui: &mut Ui<'_>) {
+    fn begin_verify(&mut self, waker: Waker) {
         let root_text = self.verify.folder_text.trim().to_owned();
         if root_text.is_empty() {
             self.verify.error = Some("Choose a folder to verify first.".to_owned());
@@ -641,9 +682,13 @@ impl SeqFolderApp {
             .loaded
             .as_ref()
             .is_some_and(|loaded| loaded.path == manifest_path);
-        if !current && !self.load_verify_manifest_from_text() {
+        if !current {
+            self.verify.error = None;
+            self.verify.pending_verify = true;
+            self.schedule_manifest_load();
             return;
         }
+        self.verify.pending_verify = false;
         let Some(loaded) = self.verify.loaded.clone() else {
             return;
         };
@@ -652,7 +697,7 @@ impl SeqFolderApp {
             mode = Mode::Fast;
             self.verify.mode = Mode::Fast;
         }
-        self.start_verify_job(ui.waker(), root, loaded.path, loaded.manifest, mode);
+        self.start_verify_job(waker, root, loaded.path, loaded.manifest, mode);
     }
 
     fn start_verify_job(
@@ -691,7 +736,12 @@ impl SeqFolderApp {
             let _ = tx.send(event);
             worker_waker.wake();
         });
-        self.job = Some(ActiveJob::new(JobKind::Verify, cancel, rx));
+        self.job = Some(ActiveJob::new(
+            JobKind::Verify,
+            cancel,
+            Arc::new(AtomicBool::new(false)),
+            rx,
+        ));
         self.verify.result = None;
         self.verify.view.clear();
         self.verify.selected = None;
@@ -701,32 +751,78 @@ impl SeqFolderApp {
         self.verify.sort = None;
     }
 
-    fn load_verify_manifest_from_text(&mut self) -> bool {
+    /// Starts reading the manifest on a worker thread. A result is applied in
+    /// `drain_manifest_load`; stale results are ignored by generation.
+    fn schedule_manifest_load(&mut self) {
+        self.verify.load_generation = self.verify.load_generation.wrapping_add(1);
+        let generation = self.verify.load_generation;
+        self.verify.manifest_load = None;
         let text = self.verify.manifest_text.trim().to_owned();
         if text.is_empty() {
-            self.verify.loaded = None;
-            self.verify.error = None;
-            return false;
+            return;
         }
         let path = PathBuf::from(text);
-        match load_manifest(&path) {
-            Ok(manifest) => {
-                self.verify.mode = manifest.mode;
-                self.verify.loaded = Some(LoadedManifest { path, manifest });
+        let (tx, rx) = mpsc::channel();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let result = load_manifest(&path)
+                .map(|manifest| LoadedManifest { path, manifest })
+                .map_err(|error| error.to_string());
+            let _ = tx.send((generation, result));
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+        self.verify.manifest_load = Some(rx);
+    }
+
+    fn drain_manifest_load(&mut self) {
+        let mut outcome = None;
+        if let Some(rx) = self.verify.manifest_load.as_ref() {
+            match rx.try_recv() {
+                Ok(result) => outcome = Some(result),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.verify.manifest_load = None;
+                    self.verify.pending_verify = false;
+                    self.verify.error =
+                        Some("The manifest reader stopped unexpectedly. Try again.".to_owned());
+                    return;
+                }
+            }
+        }
+        let Some((generation, result)) = outcome else {
+            return;
+        };
+        self.verify.manifest_load = None;
+        if generation != self.verify.load_generation {
+            return;
+        }
+        let should_verify = self.verify.pending_verify;
+        self.verify.pending_verify = false;
+        match result {
+            Ok(loaded) => {
+                self.verify.mode = loaded.manifest.mode;
+                self.verify.loaded = Some(loaded);
                 self.verify.error = None;
                 self.reset_verify_result();
-                true
+                if should_verify
+                    && self.screen == Screen::Verify
+                    && let Some(waker) = self.waker.clone()
+                {
+                    self.begin_verify(waker);
+                }
             }
-            Err(error) => {
+            Err(message) => {
                 self.verify.loaded = None;
-                self.verify.error = Some(error.to_string());
+                self.verify.error = Some(message);
                 self.reset_verify_result();
-                false
             }
         }
     }
 
     fn reset_verify_result(&mut self) {
+        self.verify.pending_verify = false;
         self.verify.result = None;
         self.verify.view.clear();
         self.verify.selected = None;
@@ -761,16 +857,49 @@ impl SeqFolderApp {
             ));
             return;
         };
-        let text = full_report(&report);
-        match save_report(path, &text, overwrite) {
+        let report = (*report).clone();
+        let path = path.to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let text = full_report(&report);
+            let result = save_report(&path, &text, overwrite).map_err(|error| error.to_string());
+            let _ = tx.send((path, result));
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+        self.report_save = Some(rx);
+    }
+
+    fn drain_report_save(&mut self) {
+        let mut outcome = None;
+        if let Some(rx) = self.report_save.as_ref() {
+            match rx.try_recv() {
+                Ok(result) => outcome = Some(result),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.report_save = None;
+                    self.toast = Some(PendingToast::danger(
+                        "The report could not be saved. Try again.",
+                    ));
+                    return;
+                }
+            }
+        }
+        let Some((path, result)) = outcome else {
+            return;
+        };
+        self.report_save = None;
+        match result {
             Ok(()) => {
                 self.toast = Some(PendingToast::success(format!(
                     "Report saved to {}",
                     path.display()
                 )));
             }
-            Err(error) => {
-                self.toast = Some(PendingToast::danger(error.to_string()));
+            Err(message) => {
+                self.toast = Some(PendingToast::danger(message));
             }
         }
     }
@@ -954,6 +1083,7 @@ impl SeqFolderApp {
         });
         if chosen != self.screen && !active_job {
             self.screen = chosen;
+            self.verify.pending_verify = false;
         }
     }
 
@@ -1286,10 +1416,15 @@ impl SeqFolderApp {
                                 self.verify.loaded = None;
                                 self.verify.error = None;
                                 self.reset_verify_result();
-                                // A typed path that already points at a file is loaded right
-                                // away, so its summary and mode choice appear without a click.
+                                // A typed path that already points at a file is loaded in the
+                                // background, so its summary and mode choice appear without a
+                                // click and the window stays responsive.
                                 if Path::new(self.verify.manifest_text.trim()).is_file() {
-                                    self.load_verify_manifest_from_text();
+                                    self.schedule_manifest_load();
+                                } else {
+                                    self.verify.load_generation =
+                                        self.verify.load_generation.wrapping_add(1);
+                                    self.verify.manifest_load = None;
                                 }
                             }
                             if ui
@@ -1312,7 +1447,12 @@ impl SeqFolderApp {
                             .muted();
                     });
 
-                    if let Some(loaded) = self.verify.loaded.as_ref() {
+                    if self.verify.manifest_load.is_some() {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            ui.spinner().size(14);
+                            ui.text("Reading manifest…").text_sm().muted();
+                        });
+                    } else if let Some(loaded) = self.verify.loaded.as_ref() {
                         manifest_card(ui, loaded);
                     }
 
@@ -1369,7 +1509,7 @@ impl SeqFolderApp {
                 });
         });
         if start_verify {
-            self.begin_verify(ui);
+            self.begin_verify(ui.waker());
         }
     }
 
@@ -1545,21 +1685,33 @@ impl SeqFolderApp {
                     )
                     .children(|ui| {
                         if self.verify.view.is_empty() {
+                            let empty_manifest = report.rows.is_empty();
                             ui.column().fill().center().gap(8).children(|ui| {
-                                ui.icon(IconName::Search)
-                                    .size(28)
-                                    .text_color(t.muted_foreground);
-                                ui.text(if self.verify.search.trim().is_empty() {
-                                    "No files match this filter."
+                                ui.icon(if empty_manifest {
+                                    IconName::FolderOpen
                                 } else {
-                                    "No files match your search."
+                                    IconName::Search
                                 })
-                                .font_medium();
-                                ui.text("Try another status, or clear the search.")
-                                    .text_sm()
-                                    .muted();
-                                if ui.button("Show all files").outline().clicked() {
-                                    action = Some(ResultAction::ClearFilters);
+                                .size(28)
+                                .text_color(t.muted_foreground);
+                                if empty_manifest {
+                                    ui.text("This folder has no files.").font_medium();
+                                    ui.text("The manifest records no files, so there is nothing to compare.")
+                                        .text_sm()
+                                        .muted();
+                                } else {
+                                    ui.text(if self.verify.search.trim().is_empty() {
+                                        "No files match this filter."
+                                    } else {
+                                        "No files match your search."
+                                    })
+                                    .font_medium();
+                                    ui.text("Try another status, or clear the search.")
+                                        .text_sm()
+                                        .muted();
+                                    if ui.button("Show all files").outline().clicked() {
+                                        action = Some(ResultAction::ClearFilters);
+                                    }
                                 }
                             });
                         } else {
@@ -1642,7 +1794,7 @@ impl SeqFolderApp {
                     .filter("Text report", &["txt"]);
                 ui.show_file_dialog("report_save", dialog);
             }
-            Some(ResultAction::VerifyAgain) => self.begin_verify(ui),
+            Some(ResultAction::VerifyAgain) => self.begin_verify(ui.waker()),
             Some(ResultAction::EditInputs) => {
                 self.verify.result = None;
                 self.verify.view.clear();
@@ -1765,6 +1917,7 @@ impl SeqFolderApp {
         let (headline, detail, fraction, speed_line, eta_line) = job_progress_lines(job);
         let mut cancel_clicked = false;
         let cancelling = job.cancelling;
+        let committing = job.commit_started.load(Ordering::SeqCst);
         let elapsed = job.started.elapsed();
         ui.scroll().fill().p(32).children(|ui| {
             ui.column()
@@ -1816,16 +1969,24 @@ impl SeqFolderApp {
                             ui.separator();
                             ui.row().w_fill().gap(10).items_center().children(|ui| {
                                 if ui
-                                    .button(if cancelling { "Cancelling…" } else { "Cancel" })
+                                    .button(if committing {
+                                        "Finishing up…"
+                                    } else if cancelling {
+                                        "Cancelling…"
+                                    } else {
+                                        "Cancel"
+                                    })
                                     .outline()
-                                    .disabled(cancelling)
+                                    .disabled(cancelling || committing)
                                     .clicked()
                                 {
                                     cancel_clicked = true;
                                 }
-                                ui.text(
-                                    "You can keep using the window. Cancelling leaves every file untouched.",
-                                )
+                                ui.text(if committing {
+                                    "The manifest is being written safely. Cancel is no longer available."
+                                } else {
+                                    "You can keep using the window. Cancelling leaves every file untouched."
+                                })
                                 .text_sm()
                                 .muted();
                             });
@@ -2312,6 +2473,15 @@ fn facts_block(
 }
 
 fn job_progress_lines(job: &ActiveJob) -> (String, String, Option<f64>, String, String) {
+    if job.commit_started.load(Ordering::SeqCst) {
+        return (
+            "Finishing up…".to_owned(),
+            "The manifest is being written safely. This takes a moment.".to_owned(),
+            None,
+            String::new(),
+            String::new(),
+        );
+    }
     if job.cancelling {
         return (
             "Cancelling…".to_owned(),
@@ -2533,6 +2703,36 @@ mod tests {
         assert!(
             app.job.is_none(),
             "the background job did not finish in time"
+        );
+        ctx.frame(target, app);
+    }
+
+    fn wait_for_manifest_load(ctx: &mut Context, target: &mut Offscreen, app: &mut SeqFolderApp) {
+        for _ in 0..600 {
+            if app.verify.manifest_load.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            ctx.frame(target, app);
+        }
+        assert!(
+            app.verify.manifest_load.is_none(),
+            "the manifest load did not finish in time"
+        );
+        ctx.frame(target, app);
+    }
+
+    fn wait_for_report_save(ctx: &mut Context, target: &mut Offscreen, app: &mut SeqFolderApp) {
+        for _ in 0..600 {
+            if app.report_save.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            ctx.frame(target, app);
+        }
+        assert!(
+            app.report_save.is_none(),
+            "the report save did not finish in time"
         );
         ctx.frame(target, app);
     }
@@ -2836,6 +3036,7 @@ mod tests {
             out,
             vec![report_path.clone()],
         );
+        wait_for_report_save(&mut ctx, &mut target, &mut app);
         assert!(report_path.exists(), "the report file should exist");
         let text = fs::read_to_string(&report_path).unwrap();
         assert!(
@@ -2872,6 +3073,7 @@ mod tests {
             vec![report_path.clone()],
         );
         click(&mut ctx, &mut target, &mut app, "Replace report");
+        wait_for_report_save(&mut ctx, &mut target, &mut app);
         assert!(app.confirm.is_none());
         assert!(report_path.exists());
     }
@@ -3018,6 +3220,83 @@ mod tests {
     }
 
     #[test]
+    fn the_first_row_of_the_default_view_is_selected_after_a_run() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("order");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.txt"), b"alpha").unwrap();
+        fs::write(root.join("z.txt"), b"zulu").unwrap();
+        let manifest =
+            create_manifest(&root, Mode::Full, &[], &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let manifest_path = dir.path().join("order.seqfolder.json");
+        save_manifest(&manifest_path, &manifest, false).unwrap();
+        // a.txt is missing (rank 2), z.txt is modified (rank 0): the default view puts z.txt
+        // first even though a.txt comes first in the report rows (which are sorted by path).
+        fs::remove_file(root.join("a.txt")).unwrap();
+        fs::write(root.join("z.txt"), b"ZULU").unwrap();
+
+        let (mut ctx, mut target, mut app) = harness(theme::light());
+        app.screen = Screen::Verify;
+        app.verify.folder_text = root.display().to_string();
+        app.verify.manifest_text = manifest_path.display().to_string();
+        app.verify.mode = Mode::Full;
+        app.verify.loaded = Some(LoadedManifest {
+            path: manifest_path.clone(),
+            manifest,
+        });
+        ctx.frame(&mut target, &mut app);
+        click_role(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            "Verify folder",
+            Role::Button,
+        );
+        wait_for_job(&mut ctx, &mut target, &mut app);
+        let report = app.verify.result.clone().expect("a report");
+        assert_eq!(report.summary.modified, 1);
+        assert_eq!(report.summary.missing, 1);
+        let first = &report.rows[app.verify.view[0]];
+        assert_eq!(first.path, "z.txt");
+        assert_eq!(app.verify.selected.as_deref(), Some(first.path.as_str()));
+    }
+
+    #[test]
+    fn an_empty_folder_result_explains_there_is_nothing_to_compare() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("empty");
+        fs::create_dir_all(&root).unwrap();
+        let manifest =
+            create_manifest(&root, Mode::Full, &[], &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let report = verify_folder(
+            &root,
+            &manifest,
+            &dir.path().join("empty.seqfolder.json"),
+            Mode::Full,
+            &[],
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        let (mut ctx, mut target, mut app) = harness(theme::light());
+        app.screen = Screen::Verify;
+        app.verify.result = Some(Rc::new(report));
+        app.rebuild_view();
+        ctx.frame(&mut target, &mut app);
+        assert!(app.verify.view.is_empty());
+        // The empty-report branch must not offer the filter/search "Show all files" action.
+        let all_labels = labels(&ctx);
+        assert!(
+            !all_labels.iter().any(|l| l == "Show all files"),
+            "labels: {all_labels:?}"
+        );
+        assert!(
+            all_labels.iter().any(|l| l == "Copy matches the manifest"),
+            "labels: {all_labels:?}"
+        );
+    }
+
+    #[test]
     fn dropped_folder_and_manifest_route_to_the_verify_form() {
         let dir = tempfile::TempDir::new().unwrap();
         let root = dir.path().join("drop-run");
@@ -3043,7 +3322,7 @@ mod tests {
         click_role(&mut ctx, &mut target, &mut app, "Verify folder", Role::Link);
         ctx.input.dropped = vec![manifest_path.clone()];
         ctx.frame(&mut target, &mut app);
-        ctx.frame(&mut target, &mut app);
+        wait_for_manifest_load(&mut ctx, &mut target, &mut app);
         assert!(app.verify.loaded.is_some());
         assert_eq!(
             app.verify.manifest_text,
@@ -3054,7 +3333,7 @@ mod tests {
         // A dropped non-manifest file gives a clear error and does not keep a stale manifest.
         ctx.input.dropped = vec![bad.clone()];
         ctx.frame(&mut target, &mut app);
-        ctx.frame(&mut target, &mut app);
+        wait_for_manifest_load(&mut ctx, &mut target, &mut app);
         assert!(app.verify.loaded.is_none());
         assert!(app.verify.error.is_some());
         let all_labels = labels(&ctx);
@@ -3095,7 +3374,7 @@ mod tests {
             "Manifest path",
             &manifest_path.display().to_string(),
         );
-        ctx.frame(&mut target, &mut app);
+        wait_for_manifest_load(&mut ctx, &mut target, &mut app);
         let loaded = app.verify.loaded.clone().expect("fast manifest loaded");
         assert_eq!(loaded.manifest.mode, Mode::Fast);
         assert_eq!(app.verify.mode, Mode::Fast);
