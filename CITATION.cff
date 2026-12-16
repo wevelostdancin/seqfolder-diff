@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use SeqFolder Diff in your work, please cite it using this metadata."
+title: "SeqFolder Diff"
+abstract: "A small native desktop tool that creates a checksum manifest of a sequencing-data folder and verifies the folder against it later."
+type: software
+authors:
+  - family-names: Pesnev
+    given-names: Vitaly
+    email: 255825640+wevelostdancin@users.noreply.github.com
+repository-code: "https://github.com/wevelostdancin/seqfolder-diff"
+url: "https://github.com/wevelostdancin/seqfolder-diff"
+license: Apache-2.0
+keywords:
+  - bioinformatics
+  - data integrity
+  - checksum
+  - manifest
+  - desktop

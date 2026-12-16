@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep the maintainer's global commit gate when present; otherwise validate the
+# Conventional Commits header locally (CI repeats the check).
+if [ "${DSH_COMMIT_GATE:-0}" = "1" ]; then
+  exit 0
+fi
+for gate in "$HOME/.config/git/hooks/commit-msg" "$HOME/.dsh/gates/hooks/commit-msg"; do
+  if [ -x "$gate" ]; then
+    exec "$gate" "$@"
+  fi
+done
+
+subject=$(sed -n '1p' "$1")
+pattern='^(feat|fix|test|refactor|perf|docs|chore|build|ci|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: #[A-Za-z0-9][A-Za-z0-9._-]*[[:space:]]+[^[:space:]]'
+if printf '%s' "$subject" | grep -Eq "$pattern"; then
+  exit 0
+fi
+
+echo "commit-msg: subject must look like 'type(scope): #ID summary' (max 100 chars)" >&2
+echo "commit-msg: got: $subject" >&2
+exit 1

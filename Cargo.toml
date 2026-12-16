@@ -1,0 +1,25 @@
+[package]
+name = "seqfolder-diff"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Manifest and verify sequencing-data folders: a small native desktop app built with CPUI."
+license = "Apache-2.0"
+repository = "https://github.com/wevelostdancin/seqfolder-diff"
+readme = "README.md"
+keywords = ["bioinformatics", "checksum", "manifest", "desktop", "cpui"]
+categories = ["gui"]
+publish = false
+
+[dependencies]
+cpui = "=0.3.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

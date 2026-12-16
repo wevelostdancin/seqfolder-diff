@@ -1,0 +1,17 @@
+/target/
+**/*.rs.bk
+.worktrees/
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*.swo
+dist/
+build/
+*.pdb
+*.dSYM
+
+# secrets and local configuration
+.env
+.env.*
+!.env.example

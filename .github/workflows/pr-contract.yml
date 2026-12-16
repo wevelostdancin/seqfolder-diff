@@ -1,0 +1,70 @@
+name: PR contract
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-contract-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: PR contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate PR description and size
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR" --repo "$REPO" \
+            --json body,files,additions,deletions,labels > pr.json
+          python3 - <<'PY'
+          import json
+          import re
+          import sys
+
+          data = json.load(open("pr.json", encoding="utf-8"))
+          body = data.get("body") or ""
+          clean = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+
+          def section(title: str) -> str:
+              match = re.search(
+                  rf"(?ms)^##\s*{re.escape(title)}\s*$(.*?)(?=^##\s|\Z)", clean
+              )
+              return match.group(1).strip() if match else ""
+
+          errors = []
+          for name in ("Task", "Motivation", "How to test"):
+              if not section(name):
+                  errors.append(f"section '{name}' is missing or empty")
+
+          task = section("Task")
+          if not re.search(r"(?im)^(Closes|Fixes|Refs)\s+#(\d+|[a-z]+-\d+)\s*$", task):
+              errors.append("'Task' must contain a line like 'Closes #123'")
+
+          if len(re.sub(r"\s+", "", section("Motivation"))) < 40:
+              errors.append("'Motivation' is shorter than 40 characters; explain the choice")
+
+          files = len(data.get("files") or [])
+          changes = (data.get("additions") or 0) + (data.get("deletions") or 0)
+          labels = {item["name"] for item in (data.get("labels") or [])}
+          if files > 10 or changes > 400:
+              if "large-pr-approved" not in labels:
+                  errors.append(
+                      f"PR is over the review limit: {files} files, {changes} lines; "
+                      "split it or add the 'large-pr-approved' label"
+                  )
+
+          for message in errors:
+              print(f"::error::{message}")
+          sys.exit(1 if errors else 0)
+          PY
