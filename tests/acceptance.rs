@@ -6,7 +6,7 @@
 //! panic at runtime; that is expected. The suite must always *compile*.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, FileTimes};
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -300,34 +300,27 @@ fn full_manifest_sha256_matches_known_vector() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn full_verify_catches_same_size_change_with_restored_mtime() {
+fn full_verify_catches_same_size_change_when_mtime_is_equal() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("data");
     let file = root.join("same.bin");
     write_file(&file, b"AAAAAAAA");
 
-    let original_mtime = fs::metadata(&file).unwrap().modified().unwrap();
-    let original_ns = fs_mtime_ns(&file);
-    let manifest = create_manifest(&root, Mode::Full, &[], &no_cancel(), &mut |_| {}).unwrap();
+    let mut manifest = create_manifest(&root, Mode::Full, &[], &no_cancel(), &mut |_| {}).unwrap();
     let manifest_path = tmp.path().join("manifest.json");
 
-    // Same byte count; put the original modification time back.
+    // Same byte count. Then build the manifest entry so that its recorded mtime equals the
+    // file's current mtime: fast mode must say OK (a documented heuristic), while full mode
+    // must still catch the content change. This needs no set_times support, so it is a real
+    // assertion on every platform, including Windows.
     write_file(&file, b"BBBBBBBB");
-    let restore = FileTimes::new().set_modified(original_mtime);
-    if File::options()
-        .write(true)
-        .open(&file)
-        .and_then(|handle| handle.set_times(restore))
-        .is_err()
-    {
-        eprintln!("skipping mtime restore: set_times is unsupported here");
-        return;
-    }
-    if fs_mtime_ns(&file) != original_ns {
-        eprintln!("skipping: filesystem did not restore the mtime exactly");
-        return;
-    }
-    assert_eq!(fs::metadata(&file).unwrap().len(), 8);
+    let same_size = fs::metadata(&file).unwrap().len();
+    assert_eq!(same_size, 8);
+    let current_mtime_ns = fs_mtime_ns(&file);
+    assert_eq!(manifest.entries.len(), 1);
+    manifest.entries[0].mtime_ns = current_mtime_ns;
+    assert_eq!(manifest.entries[0].size, same_size);
+    assert!(manifest.validate().is_ok());
 
     let full = verify_folder(
         &root,
