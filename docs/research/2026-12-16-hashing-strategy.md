@@ -98,28 +98,113 @@ so a future copy feature starts from the right shape.
 
 ## Benchmark harness
 
-`examples/bench.rs` creates synthetic files in a temporary directory (or uses a directory given
-on the command line) and measures:
+`examples/bench.rs` is a development tool, not a product CLI. It never modifies source data:
+without `--dir` it writes synthetic files into a `tempfile::TempDir` (removed on exit), and with
+`--dir` it reads only regular files in that directory (symlinks and other entries are skipped).
 
-- SHA-256 over a single file (one core);
-- SHA-256 over several files with 1, 2, 4, 8 (and the machine default) worker threads;
-- the effective throughput in GiB/s (bytes ÷ wall time) and the wall time.
-
-Run it in release mode:
+Exact CLI (release mode is recommended; debug timings are not representative):
 
 ```sh
-cargo run --release --example bench -- --files 8 --size-mb 128
-cargo run --release --example bench -- --dir /path/to/test/folder --threads 1,2,4,8
+cargo run --release --example bench -- [OPTIONS]
 ```
 
-The harness is a development tool, not a user-facing CLI. It compiles on all CI targets through
-`cargo test --all-targets --locked`. Page cache and SSD speed dominate small runs; treat the
-numbers as a sanity check on this machine, not as a product benchmark. Cold-cache numbers need
-the operating system's cache dropped (not done by the harness, and not done with `sudo` here).
+| Option | Meaning | Default |
+|---|---|---|
+| `--files N` | number of synthetic files to generate (positive integer) | `8` |
+| `--size-mb N` | MiB per synthetic file, written in 256 KiB chunks from a fixed pattern | `64` |
+| `--dir PATH` | hash existing regular files in `PATH` instead of generating synthetic ones | none |
+| `--threads A,B,C` | worker counts to measure; `0` resolves to `default_threads(file count)` | `1,2,4,8,0` |
+| `--help`, `-h` | print usage and exit | — |
+
+Both `--option N` and `--option=N` are accepted. Bad or missing values print a friendly error and
+exit nonzero; the harness never unwraps user input. When `--dir` is given, `--files` and
+`--size-mb` are ignored (a note is printed).
+
+```sh
+# synthetic defaults: 8 files x 64 MiB
+cargo run --release --example bench --
+# synthetic: 4 files x 128 MiB, only two pool sizes
+cargo run --release --example bench -- --files 4 --size-mb 128 --threads 1,4
+# real folder, all default worker counts (including the machine default)
+cargo run --release --example bench -- --dir /path/to/test/folder
+```
+
+What is measured:
+
+- **Single stream:** `sha256_reader` on the first file with a fresh `AtomicBool` cancel flag; the
+  timer includes `File::open`. This is the one-core reference number without pool overhead.
+- **Pool:** `sha256_files` over all files for each requested worker count, with a fresh cancel flag
+  and an ignored progress callback. A requested `0` is shown as `0 (default N)` after resolving
+  `default_threads(file count)`.
+- Every outcome must be `HashOutcome::Hashed`; `Changed`, `Failed(message)`, an API error, or an
+  outcome-count mismatch is printed and makes the run exit nonzero.
+- Output columns: `threads`, `files`, total `MiB`, `wall (s)` and effective `GiB/s`, where
+  throughput = total bytes ÷ wall time, so it includes I/O and pool overhead.
+
+Caveats:
+
+- Synthetic files are freshly written, so the page cache is warm. These numbers measure cached
+  reads plus CPU, not a cold disk. A cold-cache number needs the operating system's cache dropped,
+  which the harness does not do (and which is not done with `sudo` here).
+- With `--dir`, cache warmth depends on the OS and recent activity. Compare like with like: same
+  folder shape (many small files vs one huge file), same machine, same cache state.
+- This is a sanity check on one machine, not a product benchmark; the in-memory numbers above and
+  the harness numbers are different setups.
+
+The harness compiles on all CI targets through `cargo test --all-targets --locked` and passes
+`cargo clippy --all-targets --all-features --locked -- -D warnings`.
 
 ## Local harness results
 
-<!-- HARNESS_RESULTS -->
+Measured 2026-12-16 on the development Mac: Apple M1, 8 cores, 8 GiB RAM, macOS 27.2.1, APFS SSD,
+Rust 1.89, release build (`opt-level = 2`, LTO, `codegen-units = 1`). Synthetic files were written
+to a `TempDir` and read immediately, so the page cache is warm. Throughput is bytes ÷ wall time
+and includes file opening and pool overhead.
+
+Command: `./target/release/examples/bench --files 8 --size-mb 64` (512 MiB total).
+
+| Run | threads | files | MiB | wall (s) | GiB/s |
+|---|---:|---:|---:|---:|---:|
+| single stream (`sha256_reader`) | 1 | 1 | 64 | 0.044 | 1.43 |
+| pool (`sha256_files`) | 1 | 8 | 512 | 0.296 | 1.69 |
+| pool (`sha256_files`) | 2 | 8 | 512 | 0.156 | 3.21 |
+| pool (`sha256_files`) | 4 | 8 | 512 | 0.086 | 5.81 |
+| pool (`sha256_files`) | 8 | 8 | 512 | 0.060 | 8.27 |
+| pool (`sha256_files`) | 0 (default 8) | 8 | 512 | 0.062 | 8.07 |
+
+A second run with larger files, `--files 8 --size-mb 256` (2048 MiB total), showed the same shape:
+
+| Run | threads | files | MiB | wall (s) | GiB/s |
+|---|---:|---:|---:|---:|---:|
+| single stream (`sha256_reader`) | 1 | 1 | 256 | 0.167 | 1.50 |
+| pool (`sha256_files`) | 1 | 8 | 2048 | 1.284 | 1.56 |
+| pool (`sha256_files`) | 2 | 8 | 2048 | 0.674 | 2.97 |
+| pool (`sha256_files`) | 4 | 8 | 2048 | 0.432 | 4.63 |
+| pool (`sha256_files`) | 8 | 8 | 2048 | 0.379 | 5.28 |
+| pool (`sha256_files`) | 0 (default 8) | 8 | 2048 | 0.428 | 4.67 |
+
+### The backend mattered more than the thread count
+
+The first run, with `sha2` 0.10's default software backend, gave **0.30 GiB/s** for one stream and
+**1.53 GiB/s** with eight threads on eight files (0.33 s for 512 MiB). That is an order of
+magnitude below the hardware-accelerated number in the brief, and it would make SHA-256 the
+bottleneck. Switching the dependency to `sha2` 0.11, whose default build uses the AArch64 SHA-2
+extension when the CPU has it (and falls back to software otherwise), produced the tables above:
+about **1.4–1.7 GiB/s per stream** and **5–8 GiB/s for the eight-file pool** on the same files.
+The difference is the hash implementation, not the app's code. No `unsafe` was added to this
+project; the hardware backend lives inside the dependency and is selected at runtime.
+
+What the numbers say for v0.1:
+
+- Parallelising independent files is the large, real win: ~1.6 → 5.3–8.3 GiB/s here. The exact
+  factor varies with the file sizes and cache state.
+- One stream is ~1.5 GiB/s on this machine (lower than the 2.42 GB/s OpenSSL/hashlib figure in
+  the brief, because the library and benchmark differ). A single huge file still uses one core.
+- These are warm-cache numbers. Cold disk and network are the limit for real transfers; the
+  engine cannot make a full check faster than reading all bytes. The harness does not drop caches.
+- Treat these as a sanity check on one machine, not a product benchmark. Re-run on macOS, Linux,
+  and Windows hardware with real folder shapes before changing the thread default or adding a
+  second algorithm.
 
 ## Re-checking on real hardware
 
