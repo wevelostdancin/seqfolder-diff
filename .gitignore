@@ -15,3 +15,6 @@ build/
 .env
 .env.*
 !.env.example
+
+# local cargo home used by the sandboxed workspace
+.cargo-home/
