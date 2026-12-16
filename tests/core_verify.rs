@@ -60,14 +60,16 @@ fn fact(path: &str, size: u64, mtime_ns: i64, sha256: Option<&str>) -> FileEntry
 }
 
 fn set_mtime(path: &Path, seconds_after_epoch: u64) {
-    let file = File::open(path).unwrap();
+    // Windows needs a write handle to change file times; a read-only `File::open` fails with
+    // PermissionDenied there (it happens to work on macOS).
+    let file = File::options().write(true).open(path).unwrap();
     let stamp = UNIX_EPOCH + Duration::from_secs(seconds_after_epoch);
     file.set_times(FileTimes::new().set_modified(stamp))
         .unwrap();
 }
 
 fn restore_mtime(path: &Path, mtime_ns: i64) {
-    let file = File::open(path).unwrap();
+    let file = File::options().write(true).open(path).unwrap();
     let nanos = u64::try_from(mtime_ns).unwrap();
     let stamp = UNIX_EPOCH + Duration::from_nanos(nanos);
     file.set_times(FileTimes::new().set_modified(stamp))
