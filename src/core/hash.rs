@@ -118,6 +118,9 @@ fn hash_one(
     bytes_done: &AtomicU64,
 ) -> Option<HashOutcome> {
     let path = &target.path;
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) => {
