@@ -413,7 +413,9 @@ on macOS with the limits recorded in the release notes.
   accessibility (record → verify → all clear → 3 problems → copy summary → save report →
   overwrite confirmations → 568 MiB progress and cancel); 6.1 MB peak RSS for a 568 MiB hash;
   two visual review passes; independent core and app code reviews (findings fixed above and in
-  the release notes). Not run here: Linux/Windows desktop tests and the GitHub CI matrix — see
-  the release notes' “partly verified” rows and maintainer checklist.
+  the release notes). GitHub Actions CI on PR #1 is green on Ubuntu, macOS and Windows
+  (run 49780687451); the Windows run required a test-only `set_times` write-handle fix
+  (`e85f4bb`). Still not run here: a manual desktop test on Linux and Windows — see the release
+  notes' “still to do” note and maintainer checklist.
 - Known limitation: the overwrite guard has the usual small TOCTOU window between its final
   existence check and the atomic rename (documented in the release notes).
