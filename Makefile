@@ -1,4 +1,4 @@
-.PHONY: check fast fix hooks run
+.PHONY: check fast fix hooks run bench
 
 check:
 	./scripts/check.sh check
@@ -14,3 +14,6 @@ hooks:
 
 run:
 	cargo run --release
+
+bench:
+	cargo run --release --example bench -- $(ARGS)

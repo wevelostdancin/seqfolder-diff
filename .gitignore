@@ -15,3 +15,9 @@ build/
 .env
 .env.*
 !.env.example
+
+# local cargo home used by the sandboxed workspace
+.cargo-home/
+
+# local rustup home used for cross-target checks
+.rustup-home/
