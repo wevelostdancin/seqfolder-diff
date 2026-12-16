@@ -367,3 +367,20 @@ fn save_report_with_missing_parent_is_an_io_error() {
         other => panic!("expected Io error, got {other:?}"),
     }
 }
+
+#[test]
+fn report_never_claims_hashes_checked_when_the_flag_is_false() {
+    let mut report = synthetic(mixed_rows(), Mode::Full, Mode::Full);
+    report.hashes_checked = false;
+    for text in [summary_text(&report), full_report(&report)] {
+        assert!(
+            !text.contains("Hashes checked: yes"),
+            "a report with hashes_checked=false must not claim hashes were checked:\n{text}"
+        );
+        assert!(text.contains(FAST_LINE), "{text}");
+        assert!(
+            text.contains("The manifest contains SHA-256 values"),
+            "{text}"
+        );
+    }
+}

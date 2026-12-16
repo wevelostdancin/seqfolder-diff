@@ -79,16 +79,17 @@ pub fn save_report(path: &Path, text: &str, overwrite: bool) -> Result<(), CoreE
 }
 
 fn mode_sentence(report: &Report) -> String {
-    match report.verify_mode {
-        Mode::Full => FULL_SENTENCE.to_owned(),
-        Mode::Fast => {
-            let mut text = FAST_SENTENCE.to_owned();
-            if report.manifest_mode == Mode::Full {
-                text.push('\n');
-                text.push_str(FAST_FULL_MANIFEST_SENTENCE);
-            }
-            text
+    // The honesty claim follows the flag that verification actually sets, not the requested
+    // mode: a Report can never claim hashes were checked when `hashes_checked` is false.
+    if report.hashes_checked {
+        FULL_SENTENCE.to_owned()
+    } else {
+        let mut text = FAST_SENTENCE.to_owned();
+        if report.manifest_mode == Mode::Full {
+            text.push('\n');
+            text.push_str(FAST_FULL_MANIFEST_SENTENCE);
         }
+        text
     }
 }
 
