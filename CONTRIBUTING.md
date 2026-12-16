@@ -26,11 +26,16 @@ cargo run --release
 ```
 
 `make fast` runs the pre-commit checks (formatting and clippy). `make fix` formats the code.
+`make bench` runs the release-mode SHA-256 benchmark harness.
 
 The project layout is intentionally small:
 
-- `src/` — the application and, as it grows, the manifest/comparison core.
-- `docs/` — product brief, research notes, and architecture decisions.
+- `src/core/` — manifest, scanning, hashing, verification and reports. Plain Rust, no UI
+  dependency; unit tested without a display.
+- `src/app.rs`, `src/theme.rs` — the CPUI immediate-mode application and its themes.
+- `tests/` — core unit tests, black-box acceptance tests, and headless CPUI UI-flow tests.
+- `examples/bench.rs` — the hashing benchmark (a development tool, not a product CLI).
+- `docs/` — product brief, design, research notes, ADRs, release notes.
 - `scripts/` — the verification entry point and repository setup helpers.
 - `.github/` — issue and pull-request templates, CI, dependency updates.
 

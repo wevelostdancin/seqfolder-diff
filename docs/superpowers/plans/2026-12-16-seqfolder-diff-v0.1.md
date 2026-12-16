@@ -384,3 +384,35 @@ teammate `bench-docs`), `docs/research/2026-12-16-hashing-strategy.md` (fill res
   docs and plan checkboxes are truthful.
 - Final report: what was built, evidence (commands + outputs), how to run, honest limits and
   what could not be verified here.
+
+## Execution record (2026-12-16)
+
+Status: tasks #plan-0 … #plan-6 are implemented on `main`; #plan-7 verification was carried out
+on macOS with the limits recorded in the release notes.
+
+- All commits carry the plan ID. Final gate: `make check` → `ALL CHECKS PASSED (check)` on
+  macOS — **125 passed, 0 failed, 1 ignored** (the ignored test is the opt-in
+  `render_review_screens` visual-review renderer).
+- As-built notes (where the implementation differs from the task text):
+  - `tests/core_time.rs` / `tests/core_types.rs` were not created; those tests are unit tests
+    in `src/core/time.rs` and `src/core/types.rs`. Scan tests are in `tests/core_scan.rs`.
+  - `verify.rs` exposes `classify_hashed` so the Changed-during-hash mapping is tested
+    deterministically without forcing a race.
+  - `sha2` is 0.11 (hardware backends) after the benchmark; see the hashing notes for numbers.
+  - `format_bytes` uses integers for B, one decimal below 100 and zero above; report wording is
+    the exact contract recorded in Task 4.
+  - UI tests live in `src/app.rs` (`#[cfg(test)]`); `render_review_screens` is ignored by
+    default. `docs/images/` holds the two screenshots linked from the README.
+  - Manifest validation also checks sorted entries and the RFC 3339 UTC `created_at` form.
+  - Manifest loading and report formatting/saving are background tasks; `App::ui` does only
+    quick metadata checks. Cancel is disabled once the atomic manifest save begins.
+  - `make bench` was added; the CI workflow is unchanged.
+- Verification actually run: `make check`; `cargo check --all-targets --locked` for
+  `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`; the real macOS app driven through
+  accessibility (record → verify → all clear → 3 problems → copy summary → save report →
+  overwrite confirmations → 568 MiB progress and cancel); 6.1 MB peak RSS for a 568 MiB hash;
+  two visual review passes; independent core and app code reviews (findings fixed above and in
+  the release notes). Not run here: Linux/Windows desktop tests and the GitHub CI matrix — see
+  the release notes' “partly verified” rows and maintainer checklist.
+- Known limitation: the overwrite guard has the usual small TOCTOU window between its final
+  existence check and the atomic rename (documented in the release notes).

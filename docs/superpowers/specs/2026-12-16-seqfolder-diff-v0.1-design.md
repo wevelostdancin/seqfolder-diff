@@ -163,17 +163,20 @@ dialog warns about that. This keeps the rule simple and never hides a real chang
   and directories are skipped and counted (`skipped_symlinks`), shown in the UI and report when
   nonzero. Special files (sockets, FIFOs, devices) are skipped and counted separately.
 - Hidden files and directories are included. Names are not filtered by extension or by name.
-- Unreadable directories or files abort manifest creation with the path in the message. During
-  full verification a file that cannot be read becomes `UNREADABLE`; an unreadable directory is
-  a fatal error because the scan cannot be trusted to be complete.
+- Unreadable directories abort manifest creation with the path in the message. In full mode a
+  file that cannot be read also aborts manifest creation; in fast mode files are never opened,
+  so an unreadable file is recorded by metadata and can only surface as `UNREADABLE` in full
+  verification. During full verification a file that cannot be read becomes `UNREADABLE`; an
+  unreadable directory is a fatal error because the scan cannot be trusted to be complete.
 - A path whose name is not valid UTF-8, or contains a backslash or control character, is an
   error naming the path; silently lossy names would make the manifest unsafe.
 - Scanning is deterministic: entries are sorted by relative path. Scanning checks the cancel
   flag and reports the number of files found while it runs.
 - The manifest file itself is excluded when it lies inside the root (its relative path is
   passed to the scan). Report files are not excluded.
-- Roots chosen with the dialog or drag-and-drop are canonicalised for comparison purposes;
-  displayed paths stay the user's paths. Symlinked root directories are resolved to their target.
+- Roots are used as the user gave them for display and scanning; comparison is by relative path.
+  The manifest self-exclusion check canonicalises the root and the destination's parent (so a
+  symlinked root resolves to its target) before comparing; displayed paths stay the user's paths.
 
 ### Hashing
 
@@ -255,9 +258,14 @@ dialog warns about that. This keeps the rule simple and never hides a real chang
   the previous state usable. A hover hint appears while files are over the window. File dialogs
   use CPUI's native dialog API. Save-dialog cancellation changes nothing.
 - **Threading**: `App::update` drains job events from an `mpsc` channel; the job thread calls
-  `Waker::wake` after every event. `App::ui` never blocks on I/O; it only renders state and
-  applies quick state changes. The table is CPUI's virtualized table. While a job is active the
-  navigation is locked and the relevant screen shows progress and Cancel.
+  `Waker::wake` after every event. Scanning, hashing, manifest loading and report
+  formatting/saving run on worker threads; a manifest load is generation-stamped so a stale
+  result is ignored, and Verify pressed during a load runs as soon as it arrives. `App::ui`
+  never reads or writes a file itself: it only renders state, applies quick metadata checks
+  (`is_dir`/`is_file`, destination existence, exclusion lookup) and quick state changes. The
+  table is CPUI's virtualized table. While a job is active the navigation is locked and the
+  relevant screen shows progress and Cancel; once the atomic manifest save begins, Cancel is
+  disabled and the view says the manifest is being written safely.
 - **Accessibility**: interactive controls are real CPUI widgets (buttons, inputs, sidebar items,
   table selection, dialogs); status is word + icon + colour; focus rings are CPUI defaults; text
   contrast targets 4.5:1; ETA and progress are textual as well as a bar.

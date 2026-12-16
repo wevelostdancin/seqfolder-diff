@@ -7,9 +7,10 @@
 manifest of a folder and later tells you what arrived, changed, or went missing.
 
 > **Status: v0.1.0.** Manifest creation, verification, reports, progress and cancel are
-> implemented and covered by unit and acceptance tests. macOS is verified by hand; Linux and
-> Windows are built and tested by the CI matrix. See the
-> [release notes](docs/release-notes/v0.1.0.md) for exactly what was run.
+> implemented and covered by unit, acceptance and headless UI tests. macOS is verified by hand;
+> Linux and Windows cross-compile and are covered by the CI matrix. See the
+> [release notes](docs/release-notes/v0.1.0.md) for exactly what was run and what still needs
+> a manual check on Linux and Windows.
 
 ## What it does
 
