@@ -279,16 +279,19 @@ pub fn save_report(path: &Path, text: &str, overwrite: bool) -> Result<(), CoreE
   `generated_at = time::format_utc(now_ns())`. `recorded`/`current` facts: current sha256 is
   `Some` only when it was actually computed; a size-different `Modified` has `current.sha256 =
   None`. `skipped_symlinks/special` from the scan.
-- `report.rs`: `format_bytes` IEC (B, KiB, MiB, GiB, TiB; 0 B exact; 1 decimal below 100, 0
-  above). `summary_text`: header with folder, manifest, recorded, checked, mode + hashes
+- `report.rs`: `format_bytes` IEC (B, KiB, MiB, GiB, TiB; B values are integers; 1 decimal
+  below 100, 0 above). `summary_text`: header with folder, manifest, recorded, checked, mode + hashes
   checked line; counts; every non-OK row (`MODIFIED  path` style, `UNREADABLE` aligned); all-OK
   message; skipped line if any; plain-language meaning of the mode. `full_report`: header +
   summary + every row (non-OK with recorded/current details, notes) + notes. Never state that
   hashes were checked when `hashes_checked == false`. `save_report` = `write_atomic`.
-- **UI-facing text guarantees** (tests assert): full → contains `SHA-256 hashes checked`; fast →
-  contains `hashes were NOT checked` and `heuristic`; report includes manifest path and mode;
-  every non-OK path appears in the summary; `hashes_checked=false` never says `hashes checked`
-  (case-insensitive check for the positive phrase).
+- **UI-facing text guarantees** (tests assert; exact wording agreed at integration): full reports
+  contain `Hashes checked: yes — SHA-256 (full check).`; fast reports contain
+  `Hashes were NOT checked — fast check compares size and modification time only (heuristic,
+  not proof).` (and, for a full manifest verified fast, `The manifest contains SHA-256 values,
+  but they were not compared.`); report includes manifest path and mode; every non-OK path
+  appears in the summary; `hashes_checked=false` never says `hashes checked` (case-insensitive
+  check for the positive phrase).
 - `Status::label()`: `OK`, `MODIFIED`, `NEW`, `MISSING`, `UNREADABLE`; `sort_rank`: Modified 0,
   New 1, Missing 2, Unreadable 3, Ok 4 (problems first); `is_problem()` = not Ok.
 - **Test list:** the brief's central scenario (unchanged → all OK in fast and full; change one

@@ -97,7 +97,9 @@ dialog warns about that. This keeps the rule simple and never hides a real chang
   file. It is labelled “Fast check — metadata only · heuristic, not proof”.
 - **Full** compares `size`, then the SHA-256 of the content. Modification time is ignored in full
   mode: a copied file with a fresh mtime is still `OK` when the bytes are identical. The report
-  states “Hashes checked: yes — SHA-256”.
+  states `Hashes checked: yes — SHA-256 (full check).` A fast report instead says
+  `Hashes were NOT checked — fast check compares size and modification time only (heuristic,
+  not proof).`
 - A manifest recorded in **fast** mode has no hashes. Full verification of it is refused with a
   clear message (“This manifest was recorded in fast mode and has no SHA-256 hashes. Verify in
   fast mode or record a new full manifest.”); the UI disables the full option and says why.
@@ -236,14 +238,18 @@ dialog warns about that. This keeps the rule simple and never hides a real chang
   soon as it is chosen; a card summarises its date, file count, total size and mode. Mode
   choice defaults to the manifest's mode; full is disabled with an explanation for fast
   manifests. `Verify folder` starts the background job. Errors are inline and actionable.
-- **Result**: summary band with clickable count tiles (All, Problems, OK, MODIFIED, NEW,
-  MISSING, and UNREADABLE when nonzero), a path search field, a virtualized sortable table
-  (Status, Path, Size), and a details inspector for the selected row (path; recorded and current
-  size, mtime, SHA-256; note). The table sorts by Status (problems first), Path, or Size; a
-  header click cycles ascending/descending/none. The default order is problems first, then
-  path. The first problem is selected after a run. Actions: `Copy summary`, `Save report…`,
-  `Verify again`. Saving a report uses the same overwrite confirmation; saving it inside the
-  verified folder shows a warning that it will appear as `NEW` next time.
+- **Result**: a direct verdict heading (“Copy matches the manifest”, “Metadata matches the
+  manifest”, or “Copy does not match the manifest”), a status badge, a summary sentence, a
+  context line (folder, manifest, checked time), a proportional status strip, a colour legend,
+  a status filter toggle group (All, Problems, OK, Modified, New, Missing, and Unreadable when
+  nonzero), a path search field, a virtualized sortable table (Status, Path, Size; each path has
+  a plain-language reason line under it), and a details inspector for the selected row (path,
+  status and reason; recorded and current size, mtime, SHA-256; note). The table sorts by
+  Status (problems first), Path, or Size; a header click cycles ascending/descending/none. The
+  default order is problems first, then path. The first problem is selected after a run.
+  Actions: `Copy summary`, `Save report…`, `Verify again`, `Edit inputs`. Saving a report uses
+  the same overwrite confirmation; saving it inside the verified folder shows a warning that it
+  will appear as `NEW` next time.
 - **Drop and dialogs**: dropping files anywhere in the window routes them: a directory fills the
   folder, a JSON file is validated as a manifest. An invalid manifest shows an error and leaves
   the previous state usable. A hover hint appears while files are over the window. File dialogs
