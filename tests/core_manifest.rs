@@ -599,3 +599,21 @@ fn default_names_are_derived_from_root_name() {
         "folder.seqfolder-report.txt"
     );
 }
+
+#[test]
+fn validate_rejects_unsorted_entries() {
+    let m = Manifest::new(
+        Mode::Fast,
+        vec![entry("b.txt", 1, 1, None), entry("a.txt", 1, 1, None)],
+    );
+    let message = manifest_error(m.validate());
+    assert!(message.contains("not sorted"), "{message}");
+}
+
+#[test]
+fn validate_rejects_a_creation_time_that_is_not_rfc3339_utc() {
+    let mut m = Manifest::new(Mode::Fast, vec![]);
+    m.created_at = "not-a-timestamp".into();
+    let message = manifest_error(m.validate());
+    assert!(message.contains("RFC 3339"), "{message}");
+}

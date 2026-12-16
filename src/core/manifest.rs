@@ -73,6 +73,12 @@ impl Manifest {
         if self.created_at.is_empty() {
             return Err(invalid("Manifest has no creation time.".to_owned()));
         }
+        if !is_rfc3339_utc(&self.created_at) {
+            return Err(invalid(format!(
+                "Manifest creation time '{}' is not an RFC 3339 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ).",
+                self.created_at
+            )));
+        }
 
         match self.mode {
             Mode::Fast => {
@@ -137,6 +143,14 @@ impl Manifest {
                     }
                     Some(_) => {}
                 },
+            }
+        }
+        for pair in self.entries.windows(2) {
+            if pair[0].path >= pair[1].path {
+                return Err(invalid(format!(
+                    "Manifest entries are not sorted by path: '{}' comes before '{}'.",
+                    pair[0].path, pair[1].path
+                )));
             }
         }
         Ok(())
@@ -436,4 +450,23 @@ fn root_name(root: &Path) -> &str {
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .unwrap_or("folder")
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` — the only creation-time form this schema version writes.
+fn is_rfc3339_utc(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return false;
+    }
+    bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19) || byte.is_ascii_digit())
 }
