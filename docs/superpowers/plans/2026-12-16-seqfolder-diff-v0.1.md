@@ -408,7 +408,8 @@ on macOS with the limits recorded in the release notes.
     quick metadata checks. Cancel is disabled once the atomic manifest save begins.
   - `make bench` was added; the CI workflow is unchanged.
 - Verification actually run: `make check`; `cargo check --all-targets --locked` for
-  `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`; the real macOS app driven through
+  `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` (on the integrated tree before the
+  final review fixes); the real macOS app driven through
   accessibility (record → verify → all clear → 3 problems → copy summary → save report →
   overwrite confirmations → 568 MiB progress and cancel); 6.1 MB peak RSS for a 568 MiB hash;
   two visual review passes; independent core and app code reviews (findings fixed above and in
