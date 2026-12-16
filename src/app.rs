@@ -3171,8 +3171,15 @@ mod tests {
             }
             report.summary = Summary::from_rows(&report.rows);
             report.generated_at = "2026-12-16 11:35:10 UTC".into();
-            app.verify.result = Some(Rc::new(report));
+            let report = Rc::new(report);
+            app.verify.result = Some(report.clone());
             app.rebuild_view();
+            // Mirror the real job result path: select the first row of the default view.
+            app.verify.selected = app
+                .verify
+                .view
+                .first()
+                .map(|&index| report.rows[index].path.clone());
             ctx.frame(&mut target, &mut app);
             ctx.frame(&mut target, &mut app);
             save_png(&target, &dir.join("07-result-all-ok.png"));
