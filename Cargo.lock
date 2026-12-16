@@ -1900,6 +1900,7 @@ name = "seqfolder-diff"
 version = "0.1.0"
 dependencies = [
  "cpui",
+ "cpui-render",
  "serde",
  "serde_json",
  "sha2",

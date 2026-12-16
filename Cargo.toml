@@ -28,4 +28,5 @@ strip = true
 panic = "abort"
 
 [dev-dependencies]
+cpui-render = "=0.3.0"
 tempfile = "3"
